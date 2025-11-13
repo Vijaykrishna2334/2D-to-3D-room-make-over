@@ -1,0 +1,8 @@
+# Extended requirements for PDF and CAD file support
+# Install these in addition to the base requirements.txt
+
+# PDF Support
+PyMuPDF>=1.18.0
+
+# CAD File Support (DXF)
+ezdxf>=0.16.0

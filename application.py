@@ -200,6 +200,24 @@ from mrcnn.utils import extract_bboxes
 from mrcnn.model import mold_image
 from numpy import expand_dims
 
+# Optional imports for PDF and CAD support
+try:
+    import fitz  # PyMuPDF
+    PDF_SUPPORT = True
+except ImportError:
+    PDF_SUPPORT = False
+    print("Warning: PyMuPDF not installed. PDF support disabled.")
+
+try:
+    import ezdxf
+    from ezdxf.addons.drawing import RenderContext, Frontend
+    from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
+    import matplotlib.pyplot as plt
+    CAD_SUPPORT = True
+except ImportError:
+    CAD_SUPPORT = False
+    print("Warning: ezdxf not installed. CAD support disabled.")
+
 # ============================
 # Configuration
 # ============================
@@ -277,6 +295,114 @@ def turnSubArraysToJson(arrays):
     return [{'x1': a[1], 'y1': a[0], 'x2': a[3], 'y2': a[2]} for a in arrays]
 
 
+def pdf_to_image(pdf_stream):
+    """
+    Convert first page of PDF to PIL Image
+    """
+    if not PDF_SUPPORT:
+        raise ValueError("PDF support not available. Install PyMuPDF: pip install PyMuPDF")
+
+    # Read PDF from stream
+    pdf_bytes = pdf_stream.read()
+    pdf_document = fitz.open(stream=pdf_bytes, filetype="pdf")
+
+    # Get first page
+    page = pdf_document[0]
+
+    # Render page to image with high DPI for better quality
+    zoom = 2.0  # Increase resolution
+    mat = fitz.Matrix(zoom, zoom)
+    pix = page.get_pixmap(matrix=mat)
+
+    # Convert to PIL Image
+    img_data = pix.tobytes("png")
+    image = Image.open(BytesIO(img_data))
+
+    pdf_document.close()
+    return image
+
+
+def dxf_to_image(dxf_stream):
+    """
+    Convert DXF file to PIL Image
+    """
+    if not CAD_SUPPORT:
+        raise ValueError("CAD support not available. Install ezdxf: pip install ezdxf")
+
+    # Save stream to temporary file (ezdxf requires file path)
+    import tempfile
+    with tempfile.NamedTemporaryFile(delete=False, suffix='.dxf') as tmp_file:
+        tmp_path = tmp_file.name
+        tmp_file.write(dxf_stream.read())
+
+    try:
+        # Read DXF file
+        doc = ezdxf.readfile(tmp_path)
+        msp = doc.modelspace()
+
+        # Setup matplotlib backend
+        fig = plt.figure(figsize=(12, 12), dpi=150)
+        ax = fig.add_axes([0, 0, 1, 1])
+        ctx = RenderContext(doc)
+        out = MatplotlibBackend(ax)
+
+        # Render DXF
+        Frontend(ctx, out).draw_layout(msp, finalize=True)
+
+        # Convert matplotlib figure to PIL Image
+        buf = BytesIO()
+        fig.savefig(buf, format='png', bbox_inches='tight', pad_inches=0)
+        buf.seek(0)
+        image = Image.open(buf)
+        plt.close(fig)
+
+        return image
+    finally:
+        # Clean up temporary file
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+def get_file_type(filename):
+    """
+    Determine file type from filename
+    """
+    ext = filename.lower().split('.')[-1]
+    if ext in ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'tiff']:
+        return 'image'
+    elif ext == 'pdf':
+        return 'pdf'
+    elif ext in ['dxf', 'dwg']:
+        return 'cad'
+    else:
+        return 'unknown'
+
+
+def convert_to_image(file_storage):
+    """
+    Convert uploaded file to PIL Image based on file type
+    """
+    filename = file_storage.filename
+    file_type = get_file_type(filename)
+
+    if file_type == 'image':
+        # Direct image file
+        return Image.open(file_storage.stream).convert('RGB')
+
+    elif file_type == 'pdf':
+        # PDF file - convert first page to image
+        return pdf_to_image(file_storage.stream).convert('RGB')
+
+    elif file_type == 'cad':
+        # CAD file (DXF)
+        if filename.lower().endswith('.dwg'):
+            raise ValueError("DWG files not directly supported. Please convert to DXF format first.")
+        return dxf_to_image(file_storage.stream).convert('RGB')
+
+    else:
+        raise ValueError(f"Unsupported file type: {filename}")
+
+
 # ============================
 # Routes
 # ============================
@@ -297,11 +423,18 @@ def prediction():
 
     # POST: perform prediction
     if 'image' not in request.files:
-        return jsonify({'error': 'No image file provided'}), 400
+        return jsonify({'error': 'No file provided'}), 400
 
-    img_stream = request.files['image'].stream
-    pil_img = Image.open(img_stream).convert('RGB')
-    image, w, h = myImageLoader(pil_img)
+    file = request.files['image']
+
+    try:
+        # Convert file to image (supports images, PDFs, and CAD files)
+        pil_img = convert_to_image(file)
+        image, w, h = myImageLoader(pil_img)
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
+    except Exception as e:
+        return jsonify({'error': f'File processing error: {str(e)}'}), 500
     molded = mold_image(image, config)
     sample = expand_dims(molded, 0)
 
@@ -329,6 +462,20 @@ def prediction():
 @application.route('/', methods=['GET'])
 def index():
     return "Welcome to the Floor Plan Analyzer API!"
+
+
+@application.route('/status', methods=['GET'])
+def status():
+    """Check which file formats are supported"""
+    return jsonify({
+        'status': 'running',
+        'supported_formats': {
+            'images': ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'tiff'],
+            'pdf': PDF_SUPPORT,
+            'cad': CAD_SUPPORT
+        },
+        'message': 'Upload images, PDFs, or DXF files for floor plan analysis'
+    })
 
 
 # ============================
