@@ -221,20 +221,21 @@ application = Flask(__name__)
 CORS(application, resources={r"/*": {"origins": "*"}})
 
 global_model = None
-global_graph = None
 config = None
 
 
-@application.before_first_request
+@application.before_request
 def load_model():
-    global global_model, global_graph, config
+    if hasattr(application, '_is_model_loaded') and application._is_model_loaded:
+        return
+    application._is_model_loaded = True
+    global global_model, config
     config = PredictionConfig()
-    model_dir = os.path.abspath("./mrcnn_model")
+    model_dir = os.path.abspath("./mrcnn")
     weights_path = os.path.join(WEIGHTS_FOLDER, WEIGHTS_FILE_NAME)
     print("Loading Mask R-CNN model from:", weights_path)
     global_model = MaskRCNN(mode='inference', model_dir=model_dir, config=config)
     global_model.load_weights(weights_path, by_name=True)
-    global_graph = tf.get_default_graph()
     print("Model loaded successfully.")
 
 
@@ -243,14 +244,8 @@ def load_model():
 # ============================
 
 def myImageLoader(image_input):
-    image = np.asarray(image_input)
-    if image.ndim != 3:
-        # convert grayscale to RGB
-        from skimage import color
-        image = color.gray2rgb(image)
-    if image.shape[-1] == 4:
-        # drop alpha channel
-        image = image[..., :3]
+    image = image_input.convert('RGB')
+    image = np.asarray(image)
     h, w = image.shape[:2]
     return image, w, h
 
@@ -285,7 +280,7 @@ def turnSubArraysToJson(arrays):
 # ============================
 # Routes
 # ============================
-@application.route('/', methods=['GET', 'POST'])
+@application.route('/predict', methods=['POST'])
 def prediction():
     if request.method == 'GET':
         # simple upload form
@@ -310,8 +305,7 @@ def prediction():
     molded = mold_image(image, config)
     sample = expand_dims(molded, 0)
 
-    with global_graph.as_default():
-        r = global_model.detect(sample, verbose=0)[0]
+    r = global_model.detect(sample, verbose=0)[0]
 
     bboxes = r['rois'].tolist()
     norm_boxes, avg_door = normalizePoints(bboxes, r['class_ids'])
@@ -332,9 +326,14 @@ def prediction():
     return jsonify(response)
 
 
+@application.route('/', methods=['GET'])
+def index():
+    return "Welcome to the Floor Plan Analyzer API!"
+
+
 # ============================
 # Entry Point
 # ============================
 if __name__ == '__main__':
-    application.debug = True
+    print("Starting Flask server...")
     application.run(host='0.0.0.0', port=5000)

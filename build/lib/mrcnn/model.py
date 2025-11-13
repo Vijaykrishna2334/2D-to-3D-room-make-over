@@ -20,7 +20,7 @@ import tensorflow as tf
 import keras
 import keras.backend as K
 import keras.layers as KL
-import keras.engine as KE
+import keras.src.engine as KE
 import keras.models as KM
 
 from mrcnn import utils
@@ -2102,10 +2102,10 @@ class MaskRCNN():
         # Conditional import to support versions of Keras before 2.2
         # TODO: remove in about 6 months (end of 2018)
         try:
-            from keras.engine import saving
+            from keras.src.saving import saving_utils as saving
         except ImportError:
-            # Keras before 2.2 used the 'topology' namespace.
-            from keras.engine import topology as saving
+            # Fallback for older Keras versions if saving_utils is not found
+            from keras.src.saving import saving_utils as saving
 
         if exclude:
             by_name = True
